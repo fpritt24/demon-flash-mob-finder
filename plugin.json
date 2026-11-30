@@ -1,0 +1,12 @@
+{
+    "name": "Demon Flash Mob Finder",
+    "version": "0.3",
+    "contactEmailAddress": "forrest.pritt@gmail.com",
+    "requiredDependencies": { "prettyui": "prettyui", "gepl": "gepl" },
+    "optionalDependencies": {},
+    "requiredPermissions": [],
+    "optionalPermissions": [ "httpAccess" ],
+    "urls": { "finder": "https://demon-flash-mob-finder.larrythecat.workers.dev" },
+    "hasSettingsIcon": true,
+    "hasRibbonIcon": true
+}
