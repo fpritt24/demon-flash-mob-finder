@@ -1,0 +1,14 @@
+# Worker name; becomes part of the public URL
+name = "demon-flash-mob-finder"
+main = "src/index.js"
+compatibility_date = "2025-11-01"
+
+# Binding the Worker uses to reach the Durable Object that stores sightings
+[[durable_objects.bindings]]
+name = "FINDER"
+class_name = "Finder"
+
+# Creates the Durable Object class with SQLite storage (required on the free plan)
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Finder"]
