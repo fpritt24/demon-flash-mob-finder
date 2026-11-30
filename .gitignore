@@ -1,0 +1,9 @@
+# Wrangler's local cache and npm files
+.wrangler/
+node_modules/
+package-lock.json
+.env
+
+# Game data dumps from the console's "pan" command, used only during development
+NPCList.txt
+Var*.txt
