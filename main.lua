@@ -43,6 +43,9 @@ local REPORT_HEARTBEAT_SECONDS = 300
 -- after, so each world runs a 15 minute countdown, then up to 45 minutes of boss, every hour
 local BOSS_LIFETIME_SECONDS = 45 * 60
 
+-- Seconds from one spawn to the next on the same world; after a kill, the next spawn is the last spawn plus this
+local CYCLE_SECONDS = 60 * 60
+
 -- Seconds between the marker appearing and the demons spawning. The countdown always counts to the next spawn, so a
 -- value above this means the boss was killed and the next cycle's marker has not appeared yet.
 local MARKER_LEAD_SECONDS = 15 * 60
@@ -114,7 +117,7 @@ local SORT_MODES = {
 local SPAWN_LOCATIONS = {
     -- Wilderness: the only spawns in the live game
     { id = "green_dragons_south",    name = "South of Wilderness green dragons", coord = "0_46_56_39_10" },
-    { id = "wilderness_altar_ne",    name = "NE of Wilderness altar",        coord = "0_51_56_24_59" },
+    { id = "fort_forinthry_north",   name = "North of Fort Forinthry",       coord = "0_51_56_26_57" },
     { id = "daemonheim_west",        name = "West of Daemonheim",            coord = "0_52_57_20_15" },
     { id = "boneyard_north",         name = "North of Boneyard",             coord = "0_50_57_59_53" },
     { id = "forgotten_cemetery",     name = "Forgotten Cemetery",            coord = "0_46_58_36_14" },
@@ -333,6 +336,10 @@ local localAnchorCoord = nil
 -- Server cycle at which this world's countdown was seen reaching 0 (the demons spawning), or nil if not seen this cycle
 local spawnSeenCycle = nil
 
+-- True once the attackable boss has disappeared near the player this cycle, so the world counts as killed straight
+-- away instead of waiting for the countdown to jump; the countdown or the next cycle's marker then takes over
+local bossKilledLocally = false
+
 -- Last report sent to the server, without the boss position or timing, and the cycle it was sent: { key, cycle }
 local lastReport = nil
 
@@ -372,7 +379,10 @@ local killLog = PersistentDB:GetStructuredData("killLog") or {}
 killLog.kills = killLog.kills or {}
 
 -- Renames locations in kills saved under an older spawn name
-local RENAMED_LOCATIONS = { ["SW of Dark Warriors' Fortress"] = "South of Wilderness green dragons" }
+local RENAMED_LOCATIONS = {
+    ["SW of Dark Warriors' Fortress"] = "South of Wilderness green dragons",
+    ["NE of Wilderness altar"] = "North of Fort Forinthry",
+}
 for _, kill in ipairs(killLog.kills) do
     kill.location = RENAMED_LOCATIONS[kill.location] or kill.location
 end
@@ -418,6 +428,7 @@ local function resetWorldState()
     flashmobTime = nil
     localAnchorCoord = nil
     spawnSeenCycle = nil
+    bossKilledLocally = false
     lastReport = nil
 
     -- The world number belongs to the old world, so it is re-read from the friends list to avoid reporting under the
@@ -479,13 +490,17 @@ end
 -- World-wide status display
 ---------------------------------------------------------------------------
 
--- Returns seconds until this world's demons spawn (negative once they have), or nil if the spawn time is unknown
+-- Returns seconds until this world's demons spawn (negative once they have), or nil if the spawn time is unknown.
+-- After a kill seen near the player, it is the time to the next cycle's spawn: one cycle after the seen spawn.
 local function spawnIn()
     if flashmobTime ~= nil and flashmobTime.value > 0 then
         -- The countdown changes once a minute, so the time since its last change is taken off its value
         return math.max(0, flashmobTime.value * 60 - elapsedSeconds(flashmobTime.cycle))
     end
     if spawnSeenCycle ~= nil then
+        if bossKilledLocally then
+            return CYCLE_SECONDS - elapsedSeconds(spawnSeenCycle)
+        end
         return -elapsedSeconds(spawnSeenCycle)
     end
     return nil
@@ -549,6 +564,10 @@ local function worldStage(localPhase)
         return localPhase, false
     end
     local secondsToSpawn = spawnIn()
+    -- A kill seen nearby shows as killed until the next cycle's marker is due, then as incoming like any other world
+    if bossKilledLocally and (secondsToSpawn == nil or secondsToSpawn > MARKER_LEAD_SECONDS) then
+        return "killed", false
+    end
     if secondsToSpawn ~= nil then
         if secondsToSpawn > MARKER_LEAD_SECONDS then
             return "killed", false
@@ -823,6 +842,8 @@ local function refresh()
             local dist = pCoord and tileDistance(pCoord, lastBossCoord)
             if dist ~= nil and dist <= KILL_TRACK_RANGE then
                 startPendingKill(lastBossCoord)
+                bossKilledLocally = true
+                lastReport = nil
             end
         end
         announcePhaseChange(currentPhase, phase)
@@ -841,6 +862,7 @@ end
 -- Forgets the previous hourly cycle's spawn time, boss, and spawn location so the new cycle is reported fresh
 local function startNewCycle()
     spawnSeenCycle = nil
+    bossKilledLocally = false
     lastBossName = nil
     currentSpawn = nil
     lastReport = nil
@@ -1013,9 +1035,10 @@ end
 
 -- Builds the report fields for this world's flash mob from the best evidence available, or nil if there is none
 local function buildReport()
-    -- A countdown beyond the marker time means the boss was killed; the next cycle's location is not known until its
-    -- marker appears, so nothing about the dead boss is sent
-    if flashmobTime ~= nil and flashmobTime.value * 60 > MARKER_LEAD_SECONDS then
+    -- A boss that disappeared near the player, or a countdown beyond the marker time, means the boss was killed; the
+    -- next cycle's location is not known until its marker appears, so nothing about the dead boss is sent. Without a
+    -- seen spawn time the kill goes out with no time, and the server takes it from the spawn time it has stored.
+    if bossKilledLocally or (flashmobTime ~= nil and flashmobTime.value * 60 > MARKER_LEAD_SECONDS) then
         return { location = "unknown", coord = -1, phase = "killed", boss = "", faction = "" }
     end
 
@@ -1162,6 +1185,11 @@ local PHASE_LABELS = {
 -- attackable boss follows the clock: killed until the next marker is due, incoming until the spawn, protected while
 -- the boss siphons its demons, then attackable once that would have finished without interference.
 local function rowPhaseLabel(row, secondsToSpawn)
+    -- A killed world with no next spawn time yet stays "Killed"; with one, the clock below shows it as killed until the
+    -- next cycle's marker is due (15 minutes before the spawn) and as incoming after that
+    if row.phase == "killed" and secondsToSpawn == nil then
+        return "Killed"
+    end
     if row.phase ~= "attackable" and secondsToSpawn ~= nil then
         if secondsToSpawn > MARKER_LEAD_SECONDS then
             return "Killed"

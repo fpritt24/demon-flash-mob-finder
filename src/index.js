@@ -24,6 +24,9 @@ import { DurableObject } from "cloudflare:workers";
 // Seconds a boss stays after spawning before it despawns, if it is not killed first
 const BOSS_LIFETIME_SECONDS = 45 * 60;
 
+// Seconds from one spawn to the next on the same world; a kill's next spawn is its spawn time plus this
+const CYCLE_SECONDS = 60 * 60;
+
 // Seconds a sighting stays listed past its expected despawn, allowing for the countdown's minute rounding
 const DESPAWN_GRACE_SECONDS = 60;
 
@@ -40,7 +43,7 @@ const PHASE_RANK = { marker: 1, spawned: 2, protected: 3, attackable: 4, killed:
 
 // Spawn location ids the plugin can report, plus "unknown" for a flash mob whose location is not known yet
 const KNOWN_LOCATIONS = new Set([
-  "green_dragons_south", "wilderness_altar_ne", "daemonheim_west", "boneyard_north", "forgotten_cemetery",
+  "green_dragons_south", "fort_forinthry_north", "daemonheim_west", "boneyard_north", "forgotten_cemetery",
   "wilderness_ruins", "west_ardougne_north", "poison_waste_north", "feldip_hills_ne", "edgeville_sw",
   "menaphos_north", "uzer_west", "port_phasmatys_sw", "garden_of_kharid_south", "unknown",
 ]);
@@ -198,7 +201,7 @@ export class Finder extends DurableObject {
     }
 
     const now = Math.floor(Date.now() / 1000);
-    const spawnAt = spawnIn === null ? null : now + spawnIn;
+    let spawnAt = spawnIn === null ? null : now + spawnIn;
 
     // An "ended" report clears the world immediately
     if (phase === "ended") {
@@ -207,6 +210,13 @@ export class Finder extends DurableObject {
     }
 
     const existing = this.sql.exec("SELECT * FROM sightings WHERE world = ?", world).toArray()[0];
+
+    // A kill reported without a time (the reporter did not see the spawn) takes its next spawn from the spawn time
+    // stored for the boss that was just killed: one cycle after that spawn
+    if (phase === "killed" && spawnAt === null && existing !== undefined && existing.phase !== "killed"
+        && existing.spawn_at !== null) {
+      spawnAt = existing.spawn_at + CYCLE_SECONDS;
+    }
 
     // Same event means same location and, when both spawn times are known, spawn times close together; without
     // spawn times it falls back to the old sighting being recent. Anything else is a new cycle replacing the row.
